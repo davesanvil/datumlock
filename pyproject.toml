@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datumlock"
+version = "0.1.0"
+description = "Zero-dependency Python stdlib CAD metrology gate: binary/ASCII STL datum locks and Autodesk Fusion thread/scale audits."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+datumlock = "datumlock.cli:main"
