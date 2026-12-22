@@ -72,6 +72,21 @@ A contract lists the surfaces that mate with something else. This one holds a 60
 Set `min_vertex_count` close to what your export really produces. A vertex that moved far from its surface is no
 longer counted there, so only that number catches it.
 
+## Input and sampling limits
+
+STL file commands limit reads to 16 MiB by default; set `--max-bytes N` to
+change that limit. Parsed meshes can use many times their input size in RAM.
+Coordinates and contract dimensions must be finite and within ±1 billion mm.
+ASCII files are checked as one mesh across all complete solids.
+
+Contracts require a bounding-box target or at least one zone. Unknown contract
+and zone keys are errors. Planes and cylinders need at least eight distinct
+welded vertices even if `min_vertex_count` is smaller. Vertices outside the
+capture band but within twice its width fail the zone. A bore also rejects
+vertices farther inside the hole within its axial range. Choose bands that
+keep unrelated features outside this exclusion region. These are vertex
+checks, not proof of continuous surface coverage.
+
 ## Limits
 
 - It measures the mesh, not the print. Shrinkage, elephant foot and printer calibration are still yours.
