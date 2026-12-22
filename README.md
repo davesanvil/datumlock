@@ -41,7 +41,7 @@ Exit status: 0 the part passes, 2 it doesn't, 1 the input can't be read.
 |---|---|---|
 | `stl-check` | Binary or ASCII `.stl`: size and mesh | Open or non-manifold edges, degenerate facets |
 | `datum-lock` | The bores, planes, bosses and vertices your contract names | A vertex near a named surface that is off by more than `max_drift_mm`, or too few vertices there |
-| `thread-check` | A Fusion export manifest, or one M8 to M48 metric thread | A 10x cm/mm scale error, when the manifest declares `cm` or gives the expected size, a thread that is only a picture, a clearance that won't print |
+| `thread-check` | A Fusion export manifest, or one M8 to M48 metric thread | A 10x cm/mm scale error (when the manifest declares `cm`, or gives the expected size along with a measured size or `--stl`); a thread that is only a picture; a clearance that won't print |
 
 ## Say what has to fit
 
