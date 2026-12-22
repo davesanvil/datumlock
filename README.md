@@ -1,53 +1,56 @@
-# datumlock
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <img src="assets/banner-light.svg" width="100%" alt="datumlock. An opinion of a render is not a caliper reading.">
+</picture>
 
-An assistant's opinion of a render is not a caliper reading.
+[![CI](https://github.com/davesanvil/datumlock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davesanvil/datumlock/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-DC9E01)](pyproject.toml)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-DC9E01)](LICENSE)
 
-`datumlock` is a zero-dependency Python 3.11+ stdlib CAD metrology gate (`0` external packages, no `numpy`, no `trimesh`). It checks raw `.stl` bytes and Autodesk Fusion export manifests *before* you commit plastic to a 12-hour print plate:
+An AI assistant can shrink a bearing socket by a millimeter and still show you a perfect render. `datumlock`
+measures the `.stl` file itself and fails the part before it costs you a 12-hour print.
 
-1. **Raw binary & ASCII `.stl` metrology** ([`datumlock/stl_datum.py`](datumlock/stl_datum.py)) — Parses IEEE-754 binary STLs directly via `struct` (including binary STLs whose 80-byte header starts with `solid `), computes exact bounding boxes, runs directed half-edge manifold checks (`0` open seams, `0` non-manifold edges at `1e-4 mm` weld tolerance), and measures mating-zone datum drift (`cylindrical_bore`, `cylindrical_boss`, `plane`, and `locked_vertices`). Built to catch a `1.24 mm` Catmull-Clark bearing socket shrinkage or torn split-normal seam (`0.000 mm` lock regression) before slicing.
-2. **Autodesk Fusion unit-scale & thread audit** ([`datumlock/fusion_audit.py`](datumlock/fusion_audit.py)) — Catches the `10x` / `0.1x` `cm`/`mm` scale trap from Fusion's internal `ValueInput` centimeter API, rejects cosmetic-only thread decals (`isModeled: false`), and validates `M8–M48` ISO metric threads (`6g`/`6H`) against FDM 3D-printable radial clearance and layer-height envelopes.
-3. **Fail-closed CLI** ([`datumlock/cli.py`](datumlock/cli.py)) — Exits `0` on clean parts, `2` on geometry or clearance violations, and `1` on malformed inputs.
+It is Python's standard library and nothing else.
 
----
+## See it work
 
-## Quick Start
+`datumlock demo` builds a good flange, a bad one and a bad Fusion export, then checks all three:
 
-```bash
-# Run the live synthetic demo: locked flange vs. -1.24 mm Catmull-Clark shrinkage + Fusion traps (<20 ms)
-python3 -B -m datumlock demo
-
-# Inspect raw binary or ASCII STL bounding box and manifold topology
-python3 -B -m datumlock stl-check part.stl
-
-# Verify mating-zone datum locks against a JSON tolerance contract
-python3 -B -m datumlock datum-lock part.stl --contract flange_contract.json
-
-# Validate a single M8-M48 3D-printable thread or a full Fusion export manifest
-python3 -B -m datumlock thread-check --spec M24x3.0 --role external --class 6g --clearance 0.18 --layer-height 0.20
-python3 -B -m datumlock thread-check fusion_manifest.json --stl part.stl
+```
+[PASS]   Locked flange:   256 tris | open_edges=0 | bore=22.000 mm (drift=+0.000 mm)
+[CAUGHT] Bad flange:      252 tris | open_edges=6 | bore=20.760 mm (drift=-1.240 mm)
+[CAUGHT] Fusion export:   6 violations (10x cm/mm scale trap, isModeled=false decal, 0.030 mm tight M24x3 clearance)
 ```
 
----
+## Quick start
 
-## Core Commands
+```sh
+pip install git+https://github.com/davesanvil/datumlock
 
-| Command | What it checks | Exit `2` when |
+datumlock demo
+datumlock stl-check part.stl
+datumlock datum-lock part.stl --contract contract.json
+datumlock thread-check --spec M24x3.0 --role external --class 6g --clearance 0.18 --layer-height 0.20
+```
+
+Exit status: 0 the part passes, 2 it doesn't, 1 the input can't be read.
+
+## What it checks
+
+| Command | Checks | Fails on |
 |---|---|---|
-| `datumlock stl-check <file.stl>` | Binary/ASCII `.stl` parse, bounding box, directed half-edge manifold check (`1e-4 mm` weld). | Open edges, non-manifold edges, or degenerate facets found. |
-| `datumlock datum-lock <file.stl> --contract <c.json>` | Manifold topology + bounding box + `cylindrical_bore`, `plane`, and `locked_vertices` drift. | Any mating datum drifts past `max_drift_mm` (e.g. `0.000 mm` lock violation). |
-| `datumlock thread-check [manifest.json]` | Fusion `10x`/`0.1x` `cm`/`mm` unit scale, `isModeled: true`, and `M8–M48` (`6g`/`6H`) FDM clearance & layer height. | `cm` unit leak, `10x` scale ratio, cosmetic thread, or out-of-envelope clearance. |
-| `datumlock demo` | Synthesizes a watertight locked flange, a `-1.24 mm` shrunken torn-seam flange, and a bad Fusion manifest in a temp dir. | Any trap fails to trigger. |
+| `stl-check` | Binary or ASCII `.stl`: size and mesh | Open or non-manifold edges, degenerate facets |
+| `datum-lock` | The bores, planes, bosses and vertices your contract names | Any of them past `max_drift_mm` |
+| `thread-check` | A Fusion export manifest, or one M8 to M48 metric thread | A 10x cm/mm scale error, a thread that is only a picture, a clearance that won't print |
 
----
+## Say what has to fit
 
-## Example Tolerance Contract
+A contract lists the surfaces that mate with something else. This one holds a 608 bearing:
 
 ```json
 {
   "part_name": "608-bearing-flange",
   "require_manifold": true,
-  "max_open_edges": 0,
-  "weld_tol_mm": 0.0001,
   "bbox_target_mm": [50.0, 50.0, 12.0],
   "bbox_tol_mm": 0.05,
   "zones": [
@@ -59,31 +62,22 @@ python3 -B -m datumlock thread-check fusion_manifest.json --stl part.stl
       "axis_max_mm": 12.0,
       "center_mm": [0.0, 0.0],
       "nominal_diameter_mm": 22.0,
-      "search_radial_band_mm": 2.5,
       "max_drift_mm": 0.005,
-      "min_vertex_count": 16
-    },
-    {
-      "name": "mating-base-plane",
-      "kind": "plane",
-      "axis": "z",
-      "nominal_position_mm": 0.0,
-      "max_drift_mm": 0.001,
       "min_vertex_count": 16
     }
   ]
 }
 ```
 
----
+Set `min_vertex_count` close to what your export really produces.
 
-## Development
+## Limits
 
-```bash
-mypy --strict datumlock tests
-python3 -B -m unittest discover -s tests -v
-python3 -B -m datumlock demo
-```
+- It measures the mesh, not the print. Shrinkage, elephant foot and printer calibration are still yours.
+- Export one solid per `.stl`.
+- Thread limits are for plastic printed on an FDM printer.
+
+[Report a security problem](SECURITY.md)
 
 ## License
 

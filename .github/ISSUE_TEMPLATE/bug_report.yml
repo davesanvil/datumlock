@@ -1,0 +1,23 @@
+name: Wrong measurement
+description: A bad part passed, a good part failed, or a command stopped with an error
+labels: ["bug"]
+body:
+  - type: textarea
+    id: part
+    attributes:
+      label: The part and the contract
+      description: Attach the smallest .stl that shows it (zipped) and paste the contract, if you used one. Share only parts you are free to publish.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Command, what it printed, and what the part really measures
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit you installed, and your Python version
+    validations:
+      required: true
