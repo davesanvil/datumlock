@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-  <img src="assets/banner-light.svg" width="100%" alt="datumlock. An opinion of a render is not a caliper reading.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+  <img src="docs/banner-light.svg" width="100%" alt="datumlock. An opinion of a render is not a caliper reading.">
 </picture>
 
 [![CI](https://github.com/davesanvil/datumlock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/davesanvil/datumlock/actions/workflows/ci.yml)
