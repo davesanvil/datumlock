@@ -11,13 +11,16 @@ import json
 import math
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
 Vec3 = tuple[float, float, float]
 VertexKey = tuple[int, int, int]
 
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+_MAX_COORD_MM = 1e9
+_MIN_SAMPLES = 8
 _BINARY_HEADER_LEN = 80
 _BINARY_TRIANGLE_STRUCT = struct.Struct("<12fH")
 _BINARY_TRIANGLE_SIZE = _BINARY_TRIANGLE_STRUCT.size  # 50 bytes
@@ -154,7 +157,7 @@ class DatumZone:
     - ``cylindrical_bore`` / ``cylindrical_boss``: checks measured diameter of
       vertices inside an axial band and radial capture annulus around ``center``.
     - ``plane``: checks coordinate drift along ``axis`` for vertices in a plane
-      capture band (optional ``xy_bounds``).
+      capture band.
     - ``locked_vertices``: checks that every reference ``[x, y, z]`` point is
       present in raw `.stl` vertices within ``max_drift_mm``.
     """
@@ -170,7 +173,7 @@ class DatumZone:
     search_radial_band_mm: float = 3.0
     nominal_position_mm: float | None = None
     capture_band_mm: float = 0.5
-    min_vertex_count: int = 1
+    min_vertex_count: int = _MIN_SAMPLES
     locked_points: tuple[Vec3, ...] = ()
 
 
@@ -239,6 +242,10 @@ class DatumAuditReport:
 
 
 def _quantize_vertex(v: Vec3, weld_tol_mm: float) -> VertexKey:
+    if not 0 < weld_tol_mm or not math.isfinite(weld_tol_mm) or not math.isfinite(_MAX_COORD_MM / weld_tol_mm):
+        raise ValueError("weld_tol_mm must be finite, positive and usable for quantization")
+    if not max(abs(v[0]), abs(v[1]), abs(v[2])) <= _MAX_COORD_MM:
+        raise StlFormatError("STL vertex outside supported coordinate range")
     inv = 1.0 / weld_tol_mm
     return (
         int(round(v[0] * inv)),
@@ -378,61 +385,54 @@ def _parse_ascii_stl(data: bytes, weld_tol_mm: float) -> StlMesh:
     except UnicodeDecodeError as exc:
         raise StlFormatError("ASCII STL is not valid UTF-8") from exc
 
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines or not lines[0].lower().startswith("solid"):
-        raise StlFormatError("ASCII STL must begin with 'solid'")
+    lines = iter(line.split() for line in text.splitlines() if line.strip())
 
-    header = lines[0][5:].strip()
+    def expect(*words: str) -> None:
+        if tuple(w.lower() for w in next(lines, [])) != words:
+            raise StlFormatError(f"Expected ASCII STL {' '.join(words)}")
+
+    def vector(parts: list[str]) -> Vec3:
+        if len(parts) != 3:
+            raise StlFormatError("Expected three ASCII STL coordinates")
+        try:
+            xyz = (float(parts[0]), float(parts[1]), float(parts[2]))
+        except ValueError as exc:
+            raise StlFormatError("Invalid ASCII STL number") from exc
+        if not all(math.isfinite(x) for x in xyz):
+            raise StlFormatError("Non-finite ASCII STL number")
+        return xyz
+
     triangles: list[Triangle] = []
-    current_normal: Vec3 | None = None
-    current_verts: list[Vec3] = []
-    saw_endsolid = False
-
-    for line in lines[1:]:
-        parts = line.split()
-        head = parts[0].lower()
-        if head == "facet":
-            if len(parts) != 5 or parts[1].lower() != "normal":
-                raise StlFormatError(f"Malformed ASCII STL facet line: {line!r}")
-            try:
-                nx, ny, nz = float(parts[2]), float(parts[3]), float(parts[4])
-            except ValueError as exc:
-                raise StlFormatError(f"Invalid normal float in ASCII STL: {line!r}") from exc
-            if not (math.isfinite(nx) and math.isfinite(ny) and math.isfinite(nz)):
-                raise StlFormatError("ASCII STL contains non-finite normal")
-            current_normal = (nx, ny, nz)
-            current_verts = []
-        elif head == "vertex":
-            if current_normal is None or len(parts) != 4:
-                raise StlFormatError(f"Malformed ASCII STL vertex line: {line!r}")
-            try:
-                vx, vy, vz = float(parts[1]), float(parts[2]), float(parts[3])
-            except ValueError as exc:
-                raise StlFormatError(f"Invalid vertex float in ASCII STL: {line!r}") from exc
-            if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
-                raise StlFormatError("ASCII STL contains non-finite vertex")
-            current_verts.append((vx, vy, vz))
-        elif head == "endfacet":
-            if current_normal is None or len(current_verts) != 3:
-                raise StlFormatError("ASCII STL facet missing 3 vertices before endfacet")
-            triangles.append(
-                Triangle(
-                    normal=current_normal,
-                    v0=current_verts[0],
-                    v1=current_verts[1],
-                    v2=current_verts[2],
-                )
-            )
-            current_normal = None
-            current_verts = []
-        elif head == "endsolid":
-            saw_endsolid = True
-            break
-
-    if not saw_endsolid:
-        raise StlFormatError("ASCII STL missing 'endsolid' terminator")
-    if not triangles:
-        raise StlFormatError("ASCII STL contains zero triangles")
+    header = ""
+    for opening in lines:
+        if opening[0].lower() != "solid":
+            raise StlFormatError("Expected ASCII STL solid")
+        name = opening[1:]
+        count = len(triangles)
+        if not count:
+            header = " ".join(name)
+        for parts in lines:
+            if parts[0].lower() == "endsolid":
+                if parts[1:] and parts[1:] != name:
+                    raise StlFormatError("Mismatched ASCII STL solid name")
+                if len(triangles) == count:
+                    raise StlFormatError("Empty ASCII STL solid")
+                break
+            if [w.lower() for w in parts[:2]] != ["facet", "normal"]:
+                raise StlFormatError("Expected ASCII STL facet normal")
+            normal = vector(parts[2:])
+            expect("outer", "loop")
+            vertices = []
+            for _ in range(3):
+                vertex = next(lines, [])
+                if not vertex or vertex[0].lower() != "vertex":
+                    raise StlFormatError("Expected ASCII STL vertex")
+                vertices.append(vector(vertex[1:]))
+            expect("endloop")
+            expect("endfacet")
+            triangles.append(Triangle(normal, vertices[0], vertices[1], vertices[2]))
+        else:
+            raise StlFormatError("Missing ASCII STL endsolid")
 
     tri_tuple = tuple(triangles)
     return StlMesh(
@@ -461,9 +461,14 @@ def parse_stl_bytes(data: bytes, weld_tol_mm: float = 1e-4) -> StlMesh:
     return _parse_binary_stl(data, weld_tol_mm=weld_tol_mm)
 
 
-def load_stl(path: str | Path, weld_tol_mm: float = 1e-4) -> StlMesh:
-    """Load and parse a binary or ASCII `.stl` file from disk."""
-    raw = Path(path).read_bytes()
+def load_stl(path: str | Path, weld_tol_mm: float = 1e-4, *, max_bytes: int = DEFAULT_MAX_BYTES) -> StlMesh:
+    """Read at most one byte beyond the configured limit, even if the file grows."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be positive")
+    with Path(path).open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise StlFormatError(f"STL exceeds {max_bytes} bytes")
     return parse_stl_bytes(raw, weld_tol_mm=weld_tol_mm)
 
 
@@ -619,12 +624,17 @@ def _axis_components(v: Vec3, axis: str) -> tuple[float, float, float]:
 
 
 def _audit_zone(zone: DatumZone, vertices: list[Vec3]) -> ZoneAuditResult:
+    required = max(_MIN_SAMPLES, zone.min_vertex_count)
     if zone.kind in ("cylindrical_bore", "cylindrical_boss"):
         if zone.nominal_diameter_mm is None or zone.nominal_diameter_mm <= 0.0:
             raise ValueError(f"Zone {zone.name!r} requires positive nominal_diameter_mm")
         nominal_r = zone.nominal_diameter_mm * 0.5
         cx, cy = zone.center_mm
+        band = zone.search_radial_band_mm
+        if band <= 0:
+            raise ValueError("search_radial_band_mm must be positive")
         radii: list[float] = []
+        excluded = 0
         for v in vertices:
             axial, u, w = _axis_components(v, zone.axis)
             if zone.axis_min_mm is not None and axial < zone.axis_min_mm - 1e-6:
@@ -632,10 +642,13 @@ def _audit_zone(zone: DatumZone, vertices: list[Vec3]) -> ZoneAuditResult:
             if zone.axis_max_mm is not None and axial > zone.axis_max_mm + 1e-6:
                 continue
             r = math.hypot(u - cx, w - cy)
-            if abs(r - nominal_r) <= zone.search_radial_band_mm:
+            distance = abs(r - nominal_r)
+            if distance <= band:
                 radii.append(r)
+            elif distance <= 2 * band or (zone.kind == "cylindrical_bore" and r < nominal_r):
+                excluded += 1
 
-        if len(radii) < zone.min_vertex_count:
+        if excluded or len(radii) < required:
             return ZoneAuditResult(
                 name=zone.name,
                 kind=zone.kind,
@@ -646,7 +659,7 @@ def _audit_zone(zone: DatumZone, vertices: list[Vec3]) -> ZoneAuditResult:
                 drift_mm=None,
                 max_drift_mm=zone.max_drift_mm,
                 detail=(
-                    f"Matched {len(radii)} vertices (< {zone.min_vertex_count} required) "
+                    f"Excluded vertices: {excluded}. Matched {len(radii)} vertices ({required} required) "
                     f"within ±{zone.search_radial_band_mm:.3f} mm of nominal radius {nominal_r:.3f} mm"
                 ),
             )
@@ -675,12 +688,18 @@ def _audit_zone(zone: DatumZone, vertices: list[Vec3]) -> ZoneAuditResult:
     if zone.kind == "plane":
         if zone.nominal_position_mm is None:
             raise ValueError(f"Zone {zone.name!r} requires nominal_position_mm")
+        if zone.capture_band_mm <= 0:
+            raise ValueError("capture_band_mm must be positive")
         coords: list[float] = []
+        excluded = 0
         for v in vertices:
             axial, _u, _w = _axis_components(v, zone.axis)
-            if abs(axial - zone.nominal_position_mm) <= zone.capture_band_mm:
+            distance = abs(axial - zone.nominal_position_mm)
+            if distance <= zone.capture_band_mm:
                 coords.append(axial)
-        if len(coords) < zone.min_vertex_count:
+            elif distance <= 2 * zone.capture_band_mm:
+                excluded += 1
+        if excluded or len(coords) < required:
             return ZoneAuditResult(
                 name=zone.name,
                 kind=zone.kind,
@@ -690,7 +709,8 @@ def _audit_zone(zone: DatumZone, vertices: list[Vec3]) -> ZoneAuditResult:
                 measured_mm=None,
                 drift_mm=None,
                 max_drift_mm=zone.max_drift_mm,
-                detail=f"Matched {len(coords)} vertices on plane {zone.axis}={zone.nominal_position_mm:.3f} mm",
+                detail=f"Excluded vertices: {excluded}. Matched {len(coords)} vertices ({required} required) "
+                       f"on plane {zone.axis}={zone.nominal_position_mm:.3f} mm",
             )
         mean_pos = sum(coords) / len(coords)
         worst_drift = max(abs(c - zone.nominal_position_mm) for c in coords)
@@ -749,49 +769,67 @@ def load_datum_contract(path: str | Path) -> DatumContract:
     return parse_datum_contract(raw)
 
 
+def _dimension(value: Any) -> float:
+    if type(value) not in (float, int) or not -_MAX_COORD_MM <= value <= _MAX_COORD_MM:
+        raise ValueError("Expected a finite dimension within the supported range")
+    return float(value)
+
+
 def parse_datum_contract(raw: dict[str, Any]) -> DatumContract:
     """Parse a JSON dict into a validated `DatumContract`."""
+    if not isinstance(raw, dict) or raw.keys() - {f.name for f in fields(DatumContract)}:
+        raise ValueError("Expected a datum contract with known keys only")
+    if not isinstance(raw.get("zones", []), list):
+        raise ValueError("zones must be a list")
+    if not raw.get("zones") and raw.get("bbox_target_mm") is None:
+        raise ValueError("Contract requires at least one zone or bbox_target_mm")
     part_name = str(raw.get("part_name", "unnamed-part"))
     bbox_raw = raw.get("bbox_target_mm")
     bbox_target: Vec3 | None = None
     if bbox_raw is not None:
         if not isinstance(bbox_raw, list) or len(bbox_raw) != 3:
             raise ValueError("bbox_target_mm must be a 3-element [x, y, z] list")
-        bbox_target = (float(bbox_raw[0]), float(bbox_raw[1]), float(bbox_raw[2]))
+        bbox_target = (_dimension(bbox_raw[0]), _dimension(bbox_raw[1]), _dimension(bbox_raw[2]))
 
     zones: list[DatumZone] = []
     for item in raw.get("zones", []):
+        if not isinstance(item, dict) or item.keys() - {f.name for f in fields(DatumZone)}:
+            raise ValueError("Expected a datum zone with known keys only")
         center_raw = item.get("center_mm", [0.0, 0.0])
         locked_raw = item.get("locked_points", [])
+        if not isinstance(center_raw, list) or len(center_raw) != 2:
+            raise ValueError("Expected a two-coordinate center")
+        if not isinstance(locked_raw, list) or any(not isinstance(pt, list) or len(pt) != 3 for pt in locked_raw):
+            raise ValueError("Expected a list of three-coordinate locked points")
         locked_pts = tuple(
-            (float(pt[0]), float(pt[1]), float(pt[2])) for pt in locked_raw
+            (_dimension(pt[0]), _dimension(pt[1]), _dimension(pt[2])) for pt in locked_raw
         )
         zones.append(
             DatumZone(
                 name=str(item["name"]),
                 kind=str(item["kind"]),
-                max_drift_mm=float(item.get("max_drift_mm", 0.001)),
+                max_drift_mm=_dimension(item.get("max_drift_mm", 0.001)),
                 axis=str(item.get("axis", "z")),
                 axis_min_mm=(
-                    None if item.get("axis_min_mm") is None else float(item["axis_min_mm"])
+                    None if item.get("axis_min_mm") is None else _dimension(item["axis_min_mm"])
                 ),
                 axis_max_mm=(
-                    None if item.get("axis_max_mm") is None else float(item["axis_max_mm"])
+                    None if item.get("axis_max_mm") is None else _dimension(item["axis_max_mm"])
                 ),
-                center_mm=(float(center_raw[0]), float(center_raw[1])),
+                center_mm=(_dimension(center_raw[0]), _dimension(center_raw[1])),
                 nominal_diameter_mm=(
                     None
                     if item.get("nominal_diameter_mm") is None
-                    else float(item["nominal_diameter_mm"])
+                    else _dimension(item["nominal_diameter_mm"])
                 ),
-                search_radial_band_mm=float(item.get("search_radial_band_mm", 3.0)),
+                search_radial_band_mm=_dimension(item.get("search_radial_band_mm", 3.0)),
                 nominal_position_mm=(
                     None
                     if item.get("nominal_position_mm") is None
-                    else float(item["nominal_position_mm"])
+                    else _dimension(item["nominal_position_mm"])
                 ),
-                capture_band_mm=float(item.get("capture_band_mm", 0.5)),
-                min_vertex_count=int(item.get("min_vertex_count", 1)),
+                capture_band_mm=_dimension(item.get("capture_band_mm", 0.5)),
+                min_vertex_count=int(item.get("min_vertex_count", _MIN_SAMPLES)),
                 locked_points=locked_pts,
             )
         )
@@ -801,9 +839,9 @@ def parse_datum_contract(raw: dict[str, Any]) -> DatumContract:
         require_manifold=bool(raw.get("require_manifold", True)),
         max_open_edges=int(raw.get("max_open_edges", 0)),
         max_non_manifold_edges=int(raw.get("max_non_manifold_edges", 0)),
-        weld_tol_mm=float(raw.get("weld_tol_mm", 1e-4)),
+        weld_tol_mm=_dimension(raw.get("weld_tol_mm", 1e-4)),
         bbox_target_mm=bbox_target,
-        bbox_tol_mm=float(raw.get("bbox_tol_mm", 0.05)),
+        bbox_tol_mm=_dimension(raw.get("bbox_tol_mm", 0.05)),
         zones=tuple(zones),
     )
 
@@ -811,6 +849,8 @@ def parse_datum_contract(raw: dict[str, Any]) -> DatumContract:
 def check_datum_lock(mesh: StlMesh, contract: DatumContract) -> DatumAuditReport:
     """Evaluate a parsed STL mesh against a `DatumContract`."""
     t0 = time.perf_counter()
+    if not contract.zones and contract.bbox_target_mm is None:
+        raise ValueError("Contract requires a zone or bounding box")
     violations: list[str] = []
 
     manifold = (

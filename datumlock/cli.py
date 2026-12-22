@@ -24,9 +24,9 @@ from datumlock.fusion_audit import (
     validate_metric_thread,
 )
 from datumlock.stl_datum import (
+    DEFAULT_MAX_BYTES,
     DatumContract,
     DatumZone,
-    StlFormatError,
     check_datum_lock,
     generate_mating_flange_triangles,
     load_datum_contract,
@@ -42,8 +42,8 @@ def _print_json(payload: dict[str, Any]) -> None:
 def _cmd_stl_check(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     try:
-        mesh = load_stl(args.stl_path, weld_tol_mm=args.weld_tol)
-    except (OSError, StlFormatError, ValueError) as exc:
+        mesh = load_stl(args.stl_path, max_bytes=args.max_bytes, weld_tol_mm=args.weld_tol)
+    except (OSError, ArithmeticError, TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -77,9 +77,9 @@ def _cmd_stl_check(args: argparse.Namespace) -> int:
 def _cmd_datum_lock(args: argparse.Namespace) -> int:
     try:
         contract = load_datum_contract(args.contract)
-        mesh = load_stl(args.stl_path, weld_tol_mm=contract.weld_tol_mm)
+        mesh = load_stl(args.stl_path, max_bytes=args.max_bytes, weld_tol_mm=contract.weld_tol_mm)
         report = check_datum_lock(mesh, contract)
-    except (OSError, StlFormatError, ValueError, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, ArithmeticError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -105,9 +105,9 @@ def _cmd_thread_check(args: argparse.Namespace) -> int:
             manifest = load_fusion_manifest(args.manifest)
             bbox = None
             if args.stl is not None:
-                bbox = load_stl(args.stl).bbox
+                bbox = load_stl(args.stl, max_bytes=args.max_bytes).bbox
             report = audit_fusion_manifest(manifest, measured_bbox=bbox)
-        except (OSError, StlFormatError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, ArithmeticError, TypeError, ValueError, json.JSONDecodeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
 
@@ -385,6 +385,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_thread.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_thread.set_defaults(func=_cmd_thread_check)
+
+    for command in (p_stl, p_lock, p_thread):
+        command.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES,
+                             help="Maximum STL input bytes (default: 16 MiB).")
 
     p_demo = sub.add_parser(
         "demo",
